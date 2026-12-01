@@ -1,4 +1,5 @@
 # Serendipity
+![](./docs/images/Publicacion01.png)
 
 Disponible en: https://serendipityredsocial-io.onrender.com
 
