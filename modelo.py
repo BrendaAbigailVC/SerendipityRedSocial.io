@@ -279,69 +279,179 @@ def ruta_mis_publicaciones(mysql, session):
     publicaciones = get_vmispub_data(mysql, session)
     return render_template('VMisPub.html', publicaciones=publicaciones)
 
+
 def ruta_borrar_publicacion(mysql, session, request):
+    # Comprobar que exista una sesión autenticada
     if not is_user_logged_in(session):
         return redirect(url_for('login'))
 
-    publicacion_id = request.form['publicacion_id']
+    # Validar el identificador recibido
+    publicacion_id = request.form.get('publicacion_id', type=int)
+
+    if not publicacion_id:
+        return redirect(url_for('mis_publicaciones'))
 
     cur = mysql.cursor()
 
-    # Eliminamos reacciones asociadas a la publicación
-    cur.execute('DELETE FROM reacciones WHERE id_publicacion = %s', (publicacion_id,))
-    mysql.commit()
+    try:
+        # Verificar que la publicación pertenezca al usuario actual
+        cur.execute(
+            """
+            SELECT id
+            FROM publicaciones
+            WHERE id = %s AND usuario_id = %s
+            """,
+            (publicacion_id, session['id'])
+        )
 
-    # Eliminamos comentarios asociados a la publicación
-    cur.execute('DELETE FROM comentarios WHERE id_publicacion = %s', (publicacion_id,))
-    mysql.commit()
+        publicacion = cur.fetchone()
 
-    # Eliminamos la publicación
-    cur.execute('DELETE FROM publicaciones WHERE id = %s', (publicacion_id,))
-    mysql.commit()
+        # Si no existe o no pertenece al usuario, no se elimina
+        if not publicacion:
+            return redirect(url_for('mis_publicaciones'))
 
-    # Eliminamos la actividad del usuario
-    cur.execute("INSERT INTO actividad_usuarios (id_usuario, fecha_hora, tipo_movimiento) VALUES (%s, %s, %s)",
-                (session['id'], datetime.datetime.now(), 'eliminar'))
-    mysql.commit()
-    cur.close()
+        # Eliminar las reacciones asociadas
+        cur.execute(
+            'DELETE FROM reacciones WHERE id_publicacion = %s',
+            (publicacion_id,)
+        )
+
+        # Eliminar los comentarios asociados
+        cur.execute(
+            'DELETE FROM comentarios WHERE id_publicacion = %s',
+            (publicacion_id,)
+        )
+
+        # Eliminar únicamente la publicación del propietario
+        cur.execute(
+            """
+            DELETE FROM publicaciones
+            WHERE id = %s AND usuario_id = %s
+            """,
+            (publicacion_id, session['id'])
+        )
+
+        # Registrar la actividad
+        if cur.rowcount == 1:
+            cur.execute(
+                """
+                INSERT INTO actividad_usuarios
+                (id_usuario, fecha_hora, tipo_movimiento)
+                VALUES (%s, %s, %s)
+                """,
+                (
+                    session['id'],
+                    datetime.datetime.now(),
+                    'eliminar'
+                )
+            )
+
+        mysql.commit()
+
+    except Exception:
+        mysql.rollback()
+        raise
+
+    finally:
+        cur.close()
 
     return redirect(url_for('mis_publicaciones'))
 
 
-def ruta_editar_publicacion(mysql, session, request, publish_id):
-    if request.method == 'POST':
-        nuevo_contenido = request.form['nuevo_contenido']
-        nueva_imagen = request.files['nueva_imagen'] if 'nueva_imagen' in request.files else None
-        nueva_fecha = datetime.datetime.now()
 
-        cur = mysql.cursor()
-        if nueva_imagen and nueva_imagen.filename != '':
-            if imagenesPermitidas(nueva_imagen.filename):
+def ruta_editar_publicacion(mysql, session, request, publish_id):
+    # Verificar que el usuario haya iniciado sesión
+    if not is_user_logged_in(session):
+        return redirect(url_for('login'))
+
+    cur = mysql.cursor()
+
+    try:
+        # Verificar que la publicación pertenezca al usuario
+        cur.execute("""
+            SELECT id, imagen
+            FROM publicaciones
+            WHERE id = %s AND usuario_id = %s
+        """, (publish_id, session['id']))
+
+        publicacion = cur.fetchone()
+
+        if not publicacion:
+            return "Publicación no encontrada", 404
+
+        if request.method == 'POST':
+            nuevo_contenido = request.form.get('nuevo_contenido', '').strip()
+            nueva_imagen = request.files.get('nueva_imagen')
+            nueva_fecha = datetime.datetime.now()
+
+            if nueva_imagen and nueva_imagen.filename:
+                if not imagenesPermitidas(nueva_imagen.filename):
+                    return "Formato de imagen no permitido", 400
+
                 imagen_data = nueva_imagen.read()
-                cur.execute("UPDATE publicaciones SET contenido = %s, fecha_publicacion = %s, imagen = %s WHERE id = %s AND usuario_id = %s",
-                            (nuevo_contenido, nueva_fecha, imagen_data, publish_id, session['id']))
-                mysql.commit()
+
+                cur.execute("""
+                    UPDATE publicaciones
+                    SET contenido = %s,
+                        fecha_publicacion = %s,
+                        imagen = %s
+                    WHERE id = %s AND usuario_id = %s
+                """, (
+                    nuevo_contenido,
+                    nueva_fecha,
+                    imagen_data,
+                    publish_id,
+                    session['id']
+                ))
+
             else:
-                return "Error: La imagen no se ha cargado correctamente o tiene un formato no permitido."
-        else:
-            cur.execute("UPDATE publicaciones SET contenido = %s, fecha_publicacion = %s WHERE id = %s AND usuario_id = %s",
-                        (nuevo_contenido, nueva_fecha, publish_id, session['id']))
+                cur.execute("""
+                    UPDATE publicaciones
+                    SET contenido = %s,
+                        fecha_publicacion = %s
+                    WHERE id = %s AND usuario_id = %s
+                """, (
+                    nuevo_contenido,
+                    nueva_fecha,
+                    publish_id,
+                    session['id']
+                ))
+
+            # Registrar la actividad
+            cur.execute("""
+                INSERT INTO actividad_usuarios
+                (id_usuario, fecha_hora, tipo_movimiento)
+                VALUES (%s, %s, %s)
+            """, (
+                session['id'],
+                datetime.datetime.now(),
+                'editar'
+            ))
+
             mysql.commit()
 
-        cur.execute("INSERT INTO actividad_usuarios (id_usuario, fecha_hora, tipo_movimiento) VALUES (%s, %s, %s)",
-                    (session['id'], datetime.datetime.now(), 'editar'))
-        mysql.commit()
-        cur.close()
-        return redirect(url_for('menu_principal'))
-    else:
-        cur = mysql.cursor()
-        cur.execute('SELECT * FROM publicaciones WHERE id = %s AND usuario_id = %s', (publish_id, session['id'],))
-        publicacion = cur.fetchone()
-        if publicacion and publicacion['imagen']:
-            encoded_image = base64.b64encode(publicacion['imagen']).decode('utf-8')
+            return redirect(url_for('menu_principal'))
+
+        # Preparar la imagen para mostrarla en el formulario
+        if publicacion['imagen']:
+            encoded_image = base64.b64encode(
+                publicacion['imagen']
+            ).decode('utf-8')
+
             publicacion['imagen_decodificada'] = encoded_image
+
+        return render_template(
+            'VPubEdit.html',
+            publicacion=publicacion,
+            id_publicacion=publish_id
+        )
+
+    except Exception:
+        mysql.rollback()
+        raise
+
+    finally:
         cur.close()
-        return render_template('VPubEdit.html', publicacion=publicacion, id_publicacion=publish_id)
 
 def ruta_agrandar_publicacion(mysql, session, request):
     if 'publicacion_id' in request.form:
@@ -635,52 +745,127 @@ def iniciar_conversacion(mysql, session, id_usuario_destino):
     cur.close()
     return redirect(url_for('ver_conversacion_route', conversacion_id=conversacion_id))
 
+
 def ver_conversacion(mysql, session, conversacion_id):
     if not is_user_logged_in(session):
         return redirect(url_for('login'))
 
+    usuario_id = session['id']
     cur = mysql.cursor()
-    cur.execute("SELECT * FROM conversaciones WHERE id = %s", (conversacion_id,))
+
+    # Verificar que el usuario pertenezca a la conversación
+    cur.execute("""
+        SELECT id
+        FROM conversaciones
+        WHERE id = %s
+        AND (usuario1_id = %s OR usuario2_id = %s)
+    """, (conversacion_id, usuario_id, usuario_id))
+
     conversacion = cur.fetchone()
 
     if not conversacion:
         cur.close()
-        return "Conversación no encontrada"
+        return "Conversación no encontrada", 404
 
-    cur.execute("SELECT mensajes.*, usuarios.name AS nombre FROM mensajes INNER JOIN usuarios ON mensajes.usuario_id = usuarios.id WHERE conversacion_id = %s ORDER BY fecha_envio ASC", (conversacion_id,))
+    # Obtener mensajes solamente después de validar el acceso
+    cur.execute("""
+        SELECT mensajes.*, usuarios.name AS nombre
+        FROM mensajes
+        INNER JOIN usuarios ON mensajes.usuario_id = usuarios.id
+        WHERE conversacion_id = %s
+        ORDER BY fecha_envio ASC
+    """, (conversacion_id,))
+
     mensajes = cur.fetchall()
     cur.close()
-
-    usuario_id = session['id']
 
     # Clasificar los mensajes
     mensajes_clasificados = {
         'mis_mensajes': [],
         'mensajes_otros': []
     }
-    
+
     for mensaje in mensajes:
         if mensaje['usuario_id'] == usuario_id:
             mensajes_clasificados['mis_mensajes'].append(mensaje)
         else:
             mensajes_clasificados['mensajes_otros'].append(mensaje)
-    
+
     conversaciones = obtener_conversaciones(mysql, session)
-    
-    return render_template('chatS.html', mensajes_clasificados=mensajes_clasificados, conversacion_id=conversacion_id, conversaciones=conversaciones)
+
+    return render_template(
+        'chatS.html',
+        mensajes_clasificados=mensajes_clasificados,
+        conversacion_id=conversacion_id,
+        conversaciones=conversaciones
+    )
+
 
 def ruta_enviar_mensaje(mysql, session, request):
-    if request.method == 'POST':
-        mensaje = request.form['mensaje']
-        conversacion_id = request.form['conversacion_id']  
-        if validar_mensaje(mysql, mensaje):  # Pasar el mensaje como argumento a validar_mensaje()
-            cur = mysql.cursor()
-            cur.execute("INSERT INTO mensajes (conversacion_id, usuario_id, contenido, fecha_envio) VALUES (%s, %s, %s, %s)",
-                        (conversacion_id, session['id'], mensaje, datetime.datetime.now()))
-            mysql.commit()
-            cur.close()
-    return redirect(url_for('ver_conversacion_route', conversacion_id=conversacion_id))
+    if not is_user_logged_in(session):
+        return redirect(url_for('login'))
 
+    if request.method != 'POST':
+        return redirect(url_for('menu_principal'))
+
+    mensaje = request.form.get('mensaje', '')
+    conversacion_id = request.form.get('conversacion_id', type=int)
+
+    if not conversacion_id:
+        return redirect(url_for('menu_principal'))
+
+    cur = mysql.cursor()
+
+    try:
+        # Comprobar que el usuario pertenezca a la conversación
+        cur.execute("""
+            SELECT id
+            FROM conversaciones
+            WHERE id = %s
+            AND (usuario1_id = %s OR usuario2_id = %s)
+        """, (conversacion_id, session['id'], session['id']))
+
+        conversacion = cur.fetchone()
+
+        if not conversacion:
+            return "Conversación no encontrada", 404
+
+        # Validar que el mensaje no esté vacío
+        if not validar_mensaje(mysql, mensaje):
+            return redirect(
+                url_for(
+                    'ver_conversacion_route',
+                    conversacion_id=conversacion_id
+                )
+            )
+
+        # Insertar el mensaje
+        cur.execute("""
+            INSERT INTO mensajes
+            (conversacion_id, usuario_id, contenido, fecha_envio)
+            VALUES (%s, %s, %s, %s)
+        """, (
+            conversacion_id,
+            session['id'],
+            mensaje.strip(),
+            datetime.datetime.now()
+        ))
+
+        mysql.commit()
+
+    except Exception:
+        mysql.rollback()
+        raise
+
+    finally:
+        cur.close()
+
+    return redirect(
+        url_for(
+            'ver_conversacion_route',
+            conversacion_id=conversacion_id
+        )
+    )
 
 def obtener_mensajes(mysql):
     cur = mysql.cursor()

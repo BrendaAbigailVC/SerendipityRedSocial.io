@@ -2,19 +2,33 @@ from flask import Flask, render_template, redirect, request, url_for, session
 import pymysql
 from modelo import *
 import os
+from dotenv import load_dotenv
+
+# Cargar variables de entorno
+load_dotenv()
+
+required_vars = [
+    "DB_HOST",
+    "DB_PORT",
+    "DB_USER",
+    "DB_PASSWORD",
+    "DB_NAME",
+    "SECRET_KEY"
+]
+
+missing_vars = [
+    var for var in required_vars
+    if not os.environ.get(var)
+]
+
+if missing_vars:
+    raise RuntimeError(
+        f"Faltan variables de entorno: {', '.join(missing_vars)}"
+    )
 
 app = Flask(__name__)
-app.secret_key = os.environ.get("SECRET_KEY", "devkey")
+app.secret_key = os.environ.get("SECRET_KEY")
 
-# Configuración de MySQL
-db_config = {
-    "host": os.environ.get("DB_HOST"),
-    "port": int(os.environ.get("DB_PORT")),
-    "user": os.environ.get("DB_USER"),
-    "password": os.environ.get("DB_PASSWORD"),
-    "database": os.environ.get("DB_NAME"),
-    "cursorclass": pymysql.cursors.DictCursor
-}
 
 def get_connection():
     return pymysql.connect(

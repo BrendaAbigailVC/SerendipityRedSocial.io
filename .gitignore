@@ -1,5 +1,20 @@
+# Variables de entorno
+.env
+.env.*
+
+# Permitir plantilla de configuración
+!.env.example
+
+# Entornos virtuales
 env/
 venv/
+.venv/
+
+# Python
 __pycache__/
-*.pyc
+*.py[cod]
+
+# Archivos del sistema macOS
 .DS_Store
+.AppleDouble
+.LSOverride
