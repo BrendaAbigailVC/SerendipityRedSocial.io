@@ -5,6 +5,7 @@ import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 import os
+from werkzeug.security import generate_password_hash, check_password_hash
 
 def imagenesPermitidas(filename):
     ALLOWED_EXTENSIONS = {'png', 'jpg', 'jpeg', 'gif'}
@@ -16,71 +17,161 @@ def ruta_inicio(mysql, session):
 def ruta_registro():
     return render_template('index.html')  
 
+
 def ruta_login(mysql, session, request):
-   if request.method == 'POST' and 'txtCorreo' in request.form and 'txtPassword' in request.form:
-       
-        _correo = request.form['txtCorreo']
-        _password = request.form['txtPassword']
+    if request.method == 'POST':
+        correo = request.form.get('txtCorreo', '').strip()
+        password = request.form.get('txtPassword', '')
+
+        if not correo or not password:
+            return render_template(
+                'index.html',
+                mensaje="Ingresa tu correo y contraseña"
+            )
 
         cur = mysql.cursor()
-        cur.execute('SELECT * FROM usuarios WHERE correo = %s AND password = %s', (_correo, _password,))
-        account = cur.fetchone()
-      
-        if account:
+
+        try:
+            cur.execute(
+                "SELECT * FROM usuarios WHERE correo = %s",
+                (correo,)
+            )
+            account = cur.fetchone()
+
+            if not account or not check_password_hash(
+                account['password'], password
+            ):
+                return render_template(
+                    'index.html',
+                    mensaje="Usuario o Contraseña Incorrectas"
+                )
+
+            session.clear()
             session['logueado'] = True
             session['id'] = account['id']
             session['id_rol'] = account['id_rol']
-            cur.execute("INSERT INTO actividad_usuarios (id_usuario, fecha_hora, tipo_movimiento) VALUES (%s, %s, %s)", (session['id'], datetime.datetime.now(), 'iniciar_sesion'))
+
+            cur.execute("""
+                INSERT INTO actividad_usuarios
+                (id_usuario, fecha_hora, tipo_movimiento)
+                VALUES (%s, %s, %s)
+            """, (
+                account['id'],
+                datetime.datetime.now(),
+                'iniciar_sesion'
+            ))
+
             mysql.commit()
-            if session['id_rol']==1:
+
+            if account['id_rol'] == 1:
                 return render_template("admin.html")
-            elif session ['id_rol']==2:
-                 return redirect(url_for('menu_principal'))
-        else:
-            return render_template('index.html',mensaje="Usuario o Contraseña Incorrectas")
-    
-def ruta_hacer_registro(mysql, session, request): 
-    name=request.form['txtNombreUsuario']
-    correo=request.form['txtCorreo']
-    password=request.form['txtPassword']
-    avatar =request.files['avatar']
-    
-    if avatar and imagenesPermitidas(avatar.filename):
-        # Leer los datos de la imagen
-        contenido_imagen = avatar.read()
-        
-    # Validar datos de entrada
+
+            elif account['id_rol'] == 2:
+                return redirect(url_for('menu_principal'))
+
+            session.clear()
+            return redirect(url_for('login'))
+
+        except Exception:
+            mysql.rollback()
+            raise
+
+        finally:
+            cur.close()
+
+    return render_template('index.html')
+
+
+def ruta_hacer_registro(mysql, session, request):
+    name = request.form.get('txtNombreUsuario', '').strip()
+    correo = request.form.get('txtCorreo', '').strip().lower()
+    password = request.form.get('txtPassword', '')
+    avatar = request.files.get('avatar')
+
+    # Validar campos obligatorios
     if not name or not correo or not password:
-        return render_template("index.html", mensaje="LLena campos obligatorios")
+        return render_template(
+            "index.html",
+            mensaje="Llena todos los campos obligatorios"
+        )
 
     if len(password) < 8:
-        return render_template("index.html", mensaje="La contraseña debe tener al menos 8 caracteres")
+        return render_template(
+            "index.html",
+            mensaje="La contraseña debe tener al menos 8 caracteres"
+        )
 
-    if not imagenesPermitidas(avatar.filename):
-        return render_template("index.html", mensaje="Formato de imagen no permitido")
-    
+    # El avatar es opcional
+    contenido_imagen = None
+
+    if avatar and avatar.filename:
+        if not imagenesPermitidas(avatar.filename):
+            return render_template(
+                "index.html",
+                mensaje="Formato de imagen no permitido"
+            )
+
+        contenido_imagen = avatar.read()
+
+    cur = mysql.cursor()
+
     try:
-        cur = mysql.cursor()
-        cur.execute(" INSERT INTO usuarios (name, correo, password, id_rol, avatar) VALUES (%s, %s, %s, %s, %s)",(name,correo,password,2,contenido_imagen))
+        # Comprobar que el correo no esté registrado
+        cur.execute(
+            "SELECT id FROM usuarios WHERE correo = %s",
+            (correo,)
+        )
+
+        if cur.fetchone():
+            return render_template(
+                "index.html",
+                mensaje="Este correo ya está registrado"
+            )
+
+        # Generar hash seguro de la contraseña
+        password_hash = generate_password_hash(password)
+
+        # Registrar usuario
+        cur.execute("""
+            INSERT INTO usuarios
+            (name, correo, password, id_rol, avatar)
+            VALUES (%s, %s, %s, %s, %s)
+        """, (
+            name,
+            correo,
+            password_hash,
+            2,
+            contenido_imagen
+        ))
+
+        usuario_id = cur.lastrowid
+
+        # Registrar actividad
+        cur.execute("""
+            INSERT INTO actividad_usuarios
+            (id_usuario, fecha_hora, tipo_movimiento)
+            VALUES (%s, %s, %s)
+        """, (
+            usuario_id,
+            datetime.datetime.now(),
+            'registrarse'
+        ))
+
         mysql.commit()
-        
-        # Obtener el ID del usuario recién registrado
-        cur.execute("SELECT id FROM usuarios WHERE correo = %s", (correo,))
-        usuario_id = cur.fetchone()['id']
-        
-        # Establecer la sesión con el ID del usuario
-        session['id'] = usuario_id
-        
-        # Registrar la acción en el log
-        cur.execute("INSERT INTO actividad_usuarios (id_usuario, fecha_hora, tipo_movimiento) VALUES (%s, %s, %s)",
-                    (usuario_id, datetime.datetime.now(), 'registrarse'))
-        mysql.commit()
-        
-        return render_template("index.html", mensaje2="Usuario Registrado Exitosamente")
-    except Exception as e:
-        error_message = f"Error al registrar usuario: {str(e)}"
-        return render_template("index.html", mensaje=error_message)    
-    
+
+        return render_template(
+            "index.html",
+            mensaje2="Usuario Registrado Exitosamente"
+        )
+
+    except Exception:
+        mysql.rollback()
+        raise
+
+    finally:
+        cur.close()
+
+
 def obtenerDatosMenu(mysql, session):
     cur = mysql.cursor()
 

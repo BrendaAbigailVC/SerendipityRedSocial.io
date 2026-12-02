@@ -27,7 +27,13 @@ if missing_vars:
     )
 
 app = Flask(__name__)
-app.secret_key = os.environ.get("SECRET_KEY")
+
+SECRET_KEY = os.environ.get("SECRET_KEY")
+
+if not SECRET_KEY:
+    raise RuntimeError("La variable SECRET_KEY no está configurada")
+
+app.secret_key = SECRET_KEY
 
 
 def get_connection():
